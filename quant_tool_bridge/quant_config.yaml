@@ -1,0 +1,8 @@
+model: results/baseline/model_fp32.onnx
+calibration: data/calibration
+output: results/quantized
+quant_tool: /home/user/tools/quant-tool
+input_name: input
+output_name: logits
+bit_width: 8
+scheme: asymmetric

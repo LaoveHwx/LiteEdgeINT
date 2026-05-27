@@ -1,0 +1,844 @@
+LiteEdgeINT 项目架构与环境方案（修正版）
+后期测试cuda后端，更换环境
+pip uninstall onnxruntime -y
+pip install onnxruntime-gpu==1.18.1
+=====================================================
+
+1. BN Fusion、Operator Fusion、Layout Transform 是什么过程？是否必须？
+------------------------------------------------------------
+
+它们属于“模型压缩 / 图优化 / 部署前优化”过程，位置在：
+
+PyTorch 训练模型
+    ↓
+导出 ONNX
+    ↓
+模型压缩与图优化
+    ↓
+quant-tool 量化
+    ↓
+C++ Runtime 部署
+    ↓
+gem5 CPU 侧性能分析
+
+具体含义：
+
+1）BN Fusion
+把 Conv + BatchNorm 合并成一个 Conv。
+作用：减少推理阶段算子数量，降低访存和计算开销。
+是否必须：不是必须，但如果模型里有 Conv + BN，建议做。
+
+2）Operator Fusion
+把 Conv + ReLU、Linear + ReLU 等连续算子合并。
+作用：减少中间结果写回，减少内存访问。
+是否必须：不是必须，第一版可以不手写，后续由 ONNX Runtime / OpenVINO / 自定义 runtime 再优化。
+
+3）Layout Transform
+调整 tensor 排列方式，例如 NCHW / NHWC。
+作用：适配不同推理后端，提高访存连续性，降低 DCache miss。
+是否必须：不是必须，只有当 benchmark 或 gem5 数据显示访存不连续、DCache miss 高时再做。
+
+第一版 MVP 不必全部做。
+建议优先级：
+
+必须做：
+- PyTorch 训练
+- ONNX 导出
+- PTQ 量化
+- quant-tool 接入
+- C++ Runtime 最小推理
+- gem5 CPU 性能分析
+
+推荐做：
+- BN Fusion
+- 简单 Operator Fusion
+- 指针递增 / 循环优化
+
+进阶再做：
+- Layout Transform
+- QAT
+- 结构化剪枝
+- 蒸馏
+- 自定义算子融合
+
+
+2. 仓库名对应
+------------------------------------------------------------
+
+现在统一改为你的仓库名：
+
+LiteEdgeINT/
+
+3. quant_tool_bridge、docker 等目录是否和外机项目矛盾？
+------------------------------------------------------------
+
+不矛盾。
+
+关键理解：
+
+LiteEdgeINT 是你的“项目总仓库”，可以放在本机，也可以同步到虚拟机。
+quant-tool、gem5、CMake、GDB 是虚拟机里的实际执行工具。
+
+quant_tool_bridge/ 不是 quant-tool 本体。
+它只是“调用虚拟机 quant-tool 的桥接脚本”。
+
+docker/ 也不一定在本机运行。
+它可以只是项目里保存 Dockerfile 和 docker_run.sh，真正执行时在虚拟机里运行。
+
+推荐方式：
+
+方式 A：单仓库同步
+本机和虚拟机都 clone LiteEdgeINT。
+本机负责训练和导出 ONNX。
+虚拟机负责量化、编译、gem5 分析。
+
+方式 B：本机主仓库 + 虚拟机工具目录
+本机有 LiteEdgeINT。
+虚拟机中已有：
+- gem5/
+- quant-tool/
+- gdb
+- cmake
+LiteEdgeINT 中的 quant_tool_bridge/ 通过 SSH 或路径配置调用虚拟机里的 quant-tool。
+
+不建议：
+把 gem5 和 quant-tool 直接整个塞进 LiteEdgeINT 仓库。
+原因：
+- gem5 太大；
+- quant-tool 是独立工具；
+- 项目仓库会变乱。
+
+建议做法：
+LiteEdgeINT 只保存：
+- 调用脚本
+- 配置文件
+- 实验结果
+- runtime 代码
+- 文档
+
+quant-tool 和 gem5 保持为虚拟机里的外部依赖。
+
+
+4. 模型压缩流程在哪里实现？在哪个平台做？
+------------------------------------------------------------
+
+推荐分工：
+
+本机 Windows + Anaconda + VSCode：
+- PyTorch 训练
+- ONNX 导出
+- PTQ / QAT / 剪枝 / 蒸馏脚本开发
+- ONNX Runtime CPU / CUDA / OpenVINO 后端测试
+
+虚拟机 Linux：
+- quant-tool 量化
+- C++ Runtime 编译
+- GDB 调试
+- gem5 性能分析
+
+原因：
+- PyTorch 训练更适合本机 Conda 管理；
+- 如果本机有 GPU，训练和 CUDA 后端测试更方便；
+- gem5、CMake、GDB、quant-tool 更适合 Linux 虚拟机；
+- 两边职责分离，排错更简单。
+
+
+5. 环境方案修正
+------------------------------------------------------------
+
+本机：
+使用 Anaconda 管理 Python 环境。
+
+虚拟机：
+不强制使用 Conda。
+直接使用 Linux 系统环境安装：
+- python3
+- python3-pip
+- gcc/g++
+- cmake
+- gdb
+- git
+- docker
+- gem5 依赖
+
+注意：
+VSCode 的 CMake 插件不等于系统安装了 CMake。
+必须在虚拟机终端执行：
+
+cmake --version
+
+如果没有，需要：
+
+sudo apt update
+sudo apt install -y cmake build-essential gdb git
+
+
+============================================================
+二、LiteEdgeINT 最终推荐项目结构
+============================================================
+
+LiteEdgeINT/
+│
+├── README.md
+├── docs/
+│   ├── project_design.md
+│   ├── workflow_host_vm.md
+│   ├── model_compression.md
+│   ├── quant_tool_bridge.md
+│   ├── gem5_cpu_analysis.md
+│   └── final_report.md
+│
+├── data/
+│   ├── raw/
+│   ├── processed/
+│   └── calibration/
+│
+├── training/
+│   ├── train.py
+│   ├── dataset.py
+│   ├── export_onnx.py
+│   ├── eval.py
+│   └── models/
+│       ├── tinycnn.py
+│       ├── mobilenetv3.py
+│       └── resnet.py
+│
+├── compression/
+│   ├── ptq.py
+│   ├── qat.py
+│   ├── pruning.py
+│   ├── distillation.py
+│   ├── bn_fusion.py
+│   ├── operator_fusion.py
+│   └── layout_transform.py
+│
+├── benchmark/
+│   ├── benchmark_onnxruntime.py
+│   ├── benchmark_cpu.py
+│   ├── benchmark_cuda.py
+│   ├── benchmark_openvino.py
+│   └── compare_backends.py
+│
+├── quant_tool_bridge/
+│   ├── run_quant_tool.py
+│   ├── convert_onnx_to_quant_input.py
+│   ├── parse_quant_result.py
+│   ├── sync_to_vm.sh
+│   ├── fetch_from_vm.sh
+│   └── quant_config.yaml
+│
+├── runtime_cpp/
+│   ├── CMakeLists.txt
+│   ├── include/
+│   │   ├── tensor.hpp
+│   │   ├── model_loader.hpp
+│   │   ├── int8_kernel.hpp
+│   │   └── scheduler.hpp
+│   ├── src/
+│   │   ├── main.cpp
+│   │   ├── model_loader.cpp
+│   │   ├── int8_gemm.cpp
+│   │   ├── int8_conv.cpp
+│   │   ├── postprocess.cpp
+│   │   └── benchmark.cpp
+│   └── build/
+│
+├── docker/
+│   ├── Dockerfile
+│   └── docker_run.sh
+│
+├── scripts/
+│   ├── setup_host_conda.md
+│   ├── setup_vm_linux.md
+│   ├── train_export.sh
+│   ├── run_compression.sh
+│   ├── run_quant_on_vm.sh
+│   ├── build_runtime_on_vm.sh
+│   ├── run_gdb_on_vm.sh
+│   └── run_gem5_on_vm.sh
+│
+├── gem5_bridge/
+│   ├── run_gem5_cpu.sh
+│   ├── parse_stats.py
+│   ├── gem5_config_note.md
+│   └── reports/
+│
+└── results/
+    ├── baseline/
+    ├── compressed/
+    ├── quantized/
+    ├── runtime_cpp/
+    ├── onnxruntime/
+    ├── gem5/
+    └── figures/
+
+
+============================================================
+三、本机与虚拟机职责划分
+============================================================
+
+本机 Windows / Anaconda：
+
+负责：
+1. 训练 PyTorch 模型；
+2. 导出 ONNX；
+3. 做 PTQ / QAT / 剪枝 / 蒸馏等模型压缩实验；
+4. 用 ONNX Runtime 做 CPU / CUDA / OpenVINO 后端对比；
+5. 把 ONNX、校准数据、压缩模型传到虚拟机。
+
+本机输出：
+- baseline_model.pth
+- model_fp32.onnx
+- model_pruned.onnx
+- model_qat.onnx
+- calibration 数据
+- backend benchmark 结果
+
+
+虚拟机 Linux：
+
+负责：
+1. 接收本机传来的 ONNX 模型和 calibration 数据；
+2. 调用 quant-tool 做 INT8 量化；
+3. 生成 int8_weight.bin、quant_params.json 等；
+4. 用 CMake 编译 C++ Runtime；
+5. 用 GDB 调试量化推理程序；
+6. 用 gem5 分析 CPU 侧性能；
+7. 输出 stats.txt 和性能分析报告。
+
+虚拟机输出：
+- int8_weight.bin
+- quant_params.json
+- quant_report.json
+- int8_infer
+- gem5 stats.txt
+- gem5_cpu_report.md
+
+
+============================================================
+四、完整项目流程
+============================================================
+
+阶段 1：本机训练
+------------------------------------------------------------
+
+平台：
+本机 Windows + Anaconda + VSCode
+
+流程：
+1. 建立 conda 环境 LiteEdgeINT；
+2. 安装 PyTorch、ONNX、ONNX Runtime；
+3. 使用 CIFAR-10 / 手势数据集训练 TinyCNN 或 MobileNetV3-Small；
+4. 保存 baseline 模型。
+
+输出：
+- .pth 模型
+- baseline accuracy
+- baseline latency
+- model size
+
+
+阶段 2：本机导出 ONNX
+------------------------------------------------------------
+
+平台：
+本机 Windows + Anaconda
+
+流程：
+1. 加载 PyTorch 模型；
+2. torch.onnx.export 导出 ONNX；
+3. onnx.checker 检查模型；
+4. ONNX Runtime CPU 后端验证输出一致性。
+
+输出：
+- model_fp32.onnx
+- onnx_check_report.md
+
+
+阶段 3：本机模型压缩
+------------------------------------------------------------
+
+平台：
+本机 Windows + Anaconda
+
+内容：
+1. PTQ：训练后量化；
+2. QAT：量化感知训练；
+3. Pruning：结构化剪枝；
+4. Distillation：蒸馏；
+5. BN Fusion；
+6. Operator Fusion；
+7. 必要时做 Layout Transform。
+
+第一版建议只做：
+- PTQ
+- BN Fusion
+- 简单剪枝
+
+第二版再做：
+- QAT
+- 蒸馏
+- Layout Transform
+
+输出：
+- model_ptq.onnx
+- model_pruned.onnx
+- model_distilled.pth
+- compression_report.md
+
+
+阶段 4：本机 ONNX Runtime 后端对比
+------------------------------------------------------------
+
+平台：
+本机 Windows + Anaconda
+
+流程：
+1. 同一个 ONNX 模型；
+2. 用 CPUExecutionProvider 跑；
+3. 如果本机有 NVIDIA GPU，用 CUDAExecutionProvider 跑；
+4. 如果安装 OpenVINO，用 OpenVINOExecutionProvider 跑；
+5. 统计 latency、throughput、accuracy。
+
+注意：
+这一步不是 gem5。
+这是推理后端对比。
+
+输出：
+- cpu_latency.json
+- cuda_latency.json
+- openvino_latency.json
+- backend_compare_report.md
+
+
+阶段 5：传到虚拟机
+------------------------------------------------------------
+
+方式：
+可以用 scp、VSCode Remote SSH、Git 或共享文件夹。
+
+传输内容：
+- model_fp32.onnx
+- model_ptq.onnx 或 model_pruned.onnx
+- calibration 数据
+- quant_config.yaml
+- runtime_cpp 源码
+
+推荐命令示例：
+
+scp results/baseline/model_fp32.onnx user@vm_ip:/home/user/LiteEdgeINT/models/
+scp -r data/calibration user@vm_ip:/home/user/LiteEdgeINT/data/
+
+
+阶段 6：虚拟机 quant-tool 量化
+------------------------------------------------------------
+
+平台：
+Linux 虚拟机
+
+前提：
+虚拟机中已有 quant-tool 文件夹，例如：
+
+/home/user/tools/quant-tool/
+
+LiteEdgeINT 中的 quant_tool_bridge/run_quant_tool.py 只负责调用它。
+
+流程：
+1. 指定 ONNX 模型路径；
+2. 指定 calibration 数据路径；
+3. 指定 quant-tool 路径；
+4. 调用 quant-tool；
+5. 生成 INT8 权重和量化参数。
+
+输出：
+- int8_weight.bin
+- quant_params.json
+- quant_report.json
+
+
+阶段 7：虚拟机 C++ Runtime 编译与 GDB 调试
+------------------------------------------------------------
+
+平台：
+Linux 虚拟机
+
+流程：
+1. 进入 runtime_cpp；
+2. 使用 CMake 编译；
+3. 运行 int8_infer；
+4. 如果结果异常，用 GDB 调试。
+
+示例：
+
+cd LiteEdgeINT/runtime_cpp
+mkdir -p build
+cd build
+cmake ..
+make -j$(nproc)
+gdb ./int8_infer
+
+输出：
+- int8_infer
+- runtime_benchmark.txt
+- gdb_debug_note.md
+
+
+阶段 8：虚拟机 gem5 CPU 侧性能分析
+------------------------------------------------------------
+
+平台：
+Linux 虚拟机
+
+注意：
+gem5 只分析 CPU/cache/memory/pipeline，不说模拟 GPU/NPU。
+
+流程：
+1. 将 int8_infer 作为 gem5 workload；
+2. 运行 gem5；
+3. 得到 stats.txt；
+4. parse_stats.py 提取 CPI、ICache miss、DCache miss 等指标；
+5. 根据数据反推优化方向。
+
+分析指标：
+- sim_ticks
+- sim_insts
+- CPI
+- ICache miss
+- DCache miss
+- memory access
+- branch behavior
+
+输出：
+- stats.txt
+- gem5_cpu_report.md
+- cache_miss_compare.csv
+
+
+阶段 9：优化闭环
+------------------------------------------------------------
+
+如果 ICache miss 高：
+- 减少分支；
+- 循环展开；
+- 函数内联；
+- 优化热点代码布局。
+
+如果 DCache miss 高：
+- 改循环顺序；
+- 改成连续访存；
+- 使用指针递增；
+- 做 blocking / tiling；
+- 减少中间结果写回。
+
+如果 CPI 高：
+- 查是否有 pipeline stall；
+- 减少 load-use 依赖；
+- 提前 load；
+- 减少访存等待。
+
+如果 latency 高但 cache miss 不高：
+- 查算子本身计算量；
+- 考虑 SIMD；
+- 考虑 INT8 kernel；
+- 考虑算子融合。
+
+
+============================================================
+五、环境配置：本机 Conda
+============================================================
+
+推荐 Python：
+
+Python 3.10.13
+
+本机 Conda 环境名称：
+
+LiteEdgeINT
+
+创建环境：
+
+conda create -n LiteEdgeINT python=3.10.13 -y
+conda activate LiteEdgeINT
+
+升级 pip：
+
+python -m pip install --upgrade pip setuptools wheel
+
+
+如果本机没有 NVIDIA GPU：
+
+pip install torch==2.3.1 torchvision==0.18.1 torchaudio==2.3.1 --index-url https://download.pytorch.org/whl/cpu
+
+
+如果本机有 NVIDIA GPU，并且使用 CUDA 11.8：
+
+pip install torch==2.3.1 torchvision==0.18.1 torchaudio==2.3.1 --index-url https://download.pytorch.org/whl/cu118
+
+
+通用依赖：
+
+pip install numpy==1.26.4
+pip install opencv-python==4.8.1.78
+pip install pillow==10.4.0
+pip install matplotlib==3.8.4
+pip install tqdm==4.66.4
+pip install scikit-learn==1.5.1
+pip install pandas==2.2.2
+pip install pyyaml==6.0.2
+pip install rich==13.7.1
+pip install click==8.1.7
+
+ONNX 相关：
+
+pip install onnx==1.16.1
+pip install onnxsim==0.4.36
+pip install onnxruntime==1.18.1
+
+
+如果要测试 CUDA 后端：
+
+pip uninstall onnxruntime -y
+pip install onnxruntime-gpu==1.18.1
+
+
+如果要测试 OpenVINO 后端：
+
+pip install openvino==2024.6.0
+
+
+验证命令：
+
+python -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
+python -c "import onnx; import onnxruntime as ort; print(ort.get_available_providers())"
+
+
+============================================================
+六、环境配置：虚拟机 Linux 系统环境
+============================================================
+
+虚拟机不强制使用 Conda。
+直接使用 Linux 系统环境。
+
+基础检查：
+
+python3 --version
+pip3 --version
+gcc --version
+g++ --version
+cmake --version
+gdb --version
+git --version
+
+如果 cmake --version 找不到，说明 VSCode 插件不等于系统 CMake。
+需要安装：
+
+sudo apt update
+sudo apt install -y cmake build-essential gdb git
+
+
+完整基础依赖：
+
+sudo apt update
+
+sudo apt install -y \
+    build-essential \
+    cmake \
+    ninja-build \
+    gdb \
+    git \
+    wget \
+    curl \
+    unzip \
+    pkg-config \
+    python3 \
+    python3-pip \
+    python3-dev \
+    docker.io
+
+
+Python 工具依赖：
+
+pip3 install --user numpy==1.26.4
+pip3 install --user onnx==1.16.1
+pip3 install --user onnxsim==0.4.36
+pip3 install --user protobuf==4.25.3
+pip3 install --user pyyaml==6.0.2
+pip3 install --user click==8.1.7
+pip3 install --user rich==13.7.1
+pip3 install --user pandas==2.2.2
+pip3 install --user matplotlib==3.8.4
+
+
+gem5 依赖：
+
+sudo apt install -y \
+    scons \
+    m4 \
+    zlib1g \
+    zlib1g-dev \
+    libprotobuf-dev \
+    protobuf-compiler \
+    libgoogle-perftools-dev \
+    libboost-all-dev
+
+
+如果 gem5 已经下载过，不需要重新 clone。
+只需要确认能运行：
+
+cd /path/to/gem5
+./build/ARM/gem5.opt --version
+
+如果没有构建过：
+
+cd /path/to/gem5
+scons build/ARM/gem5.opt -j$(nproc)
+
+
+quant-tool 检查：
+
+cd /path/to/quant-tool
+ls
+cmake --version
+
+如果 quant-tool 是 CMake 工程，典型编译方式：
+
+mkdir -p build
+cd build
+cmake ..
+make -j$(nproc)
+
+Docker 检查：
+
+docker --version
+
+如果没有权限：
+
+sudo usermod -aG docker $USER
+
+然后重新登录虚拟机。
+
+
+============================================================
+七、给 Codex 的新版项目描述
+============================================================
+
+可以直接复制给 Codex：
+
+------------------------------------------------------------
+Codex Prompt 开始
+------------------------------------------------------------
+
+你是一个资深 AI 系统工程与边缘推理优化工程师。请帮我构建一个名为 LiteEdgeINT 的项目。
+
+项目目标：
+构建从 PyTorch 训练、ONNX 导出、模型压缩、quant-tool 量化、C++ INT8 推理、ONNX Runtime 多后端对比、gem5 CPU 性能分析的完整工程闭环。
+
+我的真实环境：
+
+1. 本机 Windows 使用 Anaconda 管理 Python 环境；
+2. 本机负责 PyTorch 训练、ONNX 导出、模型压缩、ONNX Runtime 后端对比；
+3. Linux 虚拟机不使用 Conda；
+4. 虚拟机中已经直接安装或下载了 gem5；
+5. 虚拟机中已经有 GDB；
+6. 虚拟机中已经通过 GitHub clone 了 quant-tool 文件夹；
+7. quant-tool 是独立工具，不要把 quant-tool 源码复制进 LiteEdgeINT；
+8. 虚拟机中需要检查系统级 cmake 是否存在；
+9. VSCode CMake 插件不等于 Linux 系统已安装 cmake；
+10. 我通过 VSCode Remote SSH 连接虚拟机进行 quant-tool、CMake、GDB、gem5 分析。
+
+请你按照这个真实环境先生成项目目录：
+
+LiteEdgeINT/
+- training/：PyTorch 训练与 ONNX 导出
+- compression/：PTQ、QAT、剪枝、蒸馏、BN Fusion、Operator Fusion、Layout Transform
+- benchmark/：ONNX Runtime CPU / CUDA / OpenVINO 后端对比
+- quant_tool_bridge/：调用虚拟机里的外部 quant-tool
+- runtime_cpp/：C++ INT8 推理 Runtime
+- gem5_bridge/：运行 gem5 和解析 stats.txt
+- scripts/：本机和虚拟机运行脚本
+- docs/：项目文档
+- results/：实验结果
+按照我要求再生成对应项目
+
+重要边界：
+
+1. 不要说 gem5 模拟 GPU/NPU；
+2. gem5 只负责 CPU/cache/memory/pipeline 分析；
+3. ONNX Runtime 负责 CPU/CUDA/OpenVINO 后端对比；
+4. quant_tool_bridge 只是调用外部 quant-tool；
+5. Docker 相关文件可以保留在 LiteEdgeINT，但主要在虚拟机运行；
+6. C++ Runtime 在虚拟机用 CMake 编译；
+7. GDB 只用于虚拟机调试 C++ Runtime 或 quant-tool。
+
+请先生成：
+1. README.md；
+2. docs/workflow_host_vm.md；
+3. scripts/setup_host_conda.md；
+4. scripts/setup_vm_linux.md；
+5. 项目目录结构；
+6. 第一版可运行的 TinyCNN 训练、ONNX 导出、ONNX Runtime benchmark 代码。
+
+代码要求：
+1. Python 脚本必须使用 argparse；
+2. 路径不要写死；
+3. 如果 CUDA/OpenVINO 不可用，要优雅降级；
+4. 每一步输出结果文件；
+5. README 中写清楚本机执行哪些命令，虚拟机执行哪些命令；
+6. 不要过度封装，代码清楚易懂。
+
+------------------------------------------------------------
+Codex Prompt 结束
+------------------------------------------------------------
+
+
+============================================================
+八、简历描述
+============================================================
+
+项目名称：
+LiteEdgeINT：边缘轻量化 AI 推理与系统级性能优化平台
+
+简历描述：
+
+- 构建 LiteEdgeINT 工程链路，完成 PyTorch 训练、ONNX 导出、模型压缩、INT8 量化、C++ 推理部署与 gem5 CPU 性能分析；
+- 在本机 Anaconda 环境完成模型训练、PTQ/QAT、剪枝、蒸馏与 ONNX Runtime CPU/CUDA/OpenVINO 后端对比；
+- 通过 VSCode Remote SSH 接入 Linux 虚拟机，调用外部 quant-tool 完成 scale/zero-point 生成、INT8 权重导出和量化报告生成；
+- 实现 C++ INT8 Runtime，支持 CMake 编译、GDB 调试、INT8 GEMM/Conv kernel 与基础 benchmark；
+- 使用 gem5 统计 CPI、ICache/DCache miss 和 memory access，定位 CPU 侧推理瓶颈，并通过循环展开、指针递增、算子融合和数据布局优化降低推理延迟。
+
+
+============================================================
+九、最小可行版本 MVP
+============================================================
+
+第 1 天：
+本机建 Conda 环境 LiteEdgeINT，跑通 TinyCNN 训练。
+
+第 2 天：
+导出 ONNX，用 ONNX Runtime CPU 后端验证输出。
+
+第 3 天：
+写 benchmark_onnxruntime.py，完成 CPU 后端 latency 测试。
+如果本机有 NVIDIA GPU，再加 CUDA 后端。
+
+第 4 天：
+实现最小 PTQ / BN Fusion，生成压缩模型。
+
+第 5 天：
+通过 VSCode Remote SSH 或 scp 将 ONNX 和 calibration 数据传入虚拟机。
+调用虚拟机 quant-tool，生成 INT8 权重和量化参数。
+
+第 6 天：
+虚拟机中用 CMake 编译 C++ Runtime，用 GDB 调试基本推理。
+
+第 7 天：
+将 C++ Runtime 放入 gem5，跑出 stats.txt，提取 CPI、ICache/DCache miss，写第一版报告。
+
+
+============================================================
+十、最终一句话
+============================================================
+
+LiteEdgeINT 的正确定位是：
+
+本机完成模型训练、压缩和多后端推理对比；虚拟机完成 quant-tool 量化、C++ Runtime 编译调试和 gem5 CPU 侧性能分析。整个项目展示的是从 AI 模型到边缘部署再到系统级性能优化的完整工程闭环。
