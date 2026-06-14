@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="CopilotDiffPersistence">
+    <option name="pendingDiffs">
+      <map>
+        <entry key="$PROJECT_DIR$/EBUSY_FIX_GUIDE.md">
+          <value>
+            <PendingDiffInfo>
+              <option name="filePath" value="$PROJECT_DIR$/EBUSY_FIX_GUIDE.md" />
+              <option name="updatedContent" value="# PyCharm Claude Agent SDK 插件 EBUSY 错误修复指南&#10;&#10;## 问题描述&#10;&#10;```&#10;ERROR Native CLI binary for win32-x64 not found. &#10;Reinstall @anthropic-ai/claude-agent-sdk without --omit-optional, &#10;or set options.pathToClaudeCodeExecutable.&#10;```&#10;&#10;**根本原因**：淘宝 npm 镜像源 (npmmirror.com) 未完整同步 `@anthropic-ai/claude-agent-sdk` 的 win32-x64 平台特定二进制文件。&#10;&#10;## 完整修复方案&#10;&#10;### 方案 A：通过 PyCharm 插件管理界面（推荐）&#10;&#10;1. **打开 PyCharm 设置**&#10;   - Windows: `File` → `Settings` → `Plugins`&#10;   - 或使用快捷键 `Ctrl+Alt+S` 然后搜索 &quot;Plugins&quot;&#10;&#10;2. **定位 Claude Agent SDK 插件**&#10;   - 在 Installed 标签中找到 `Claude - Agent SDK` 或类似名称&#10;&#10;3. **重装插件**&#10;   - 点击插件右侧的 ⚙️ 图标，选择 `Reinstall`&#10;   - PyCharm 会自动清理旧文件并重新下载&#10;&#10;4. **手动重装步骤**（如果自动重装未生效）&#10;   - 右击插件 → `Uninstall`&#10;   - 重启 PyCharm&#10;   - `File` → `Settings` → `Plugins` → `Marketplace`&#10;   - 搜索 &quot;Claude&quot; → 找到 `Claude - Agent SDK` → 点击 `Install`&#10;&#10;### 方案 B：通过全局 npm 修复（备选）&#10;&#10;**在 PowerShell 中依次执行**：&#10;&#10;```powershell&#10;# 1. 切换到官方 npm 源&#10;npm config set registry https://registry.npmjs.org/&#10;&#10;# 2. 清除缓存&#10;npm cache clean --force&#10;&#10;# 3. 验证当前源&#10;npm config get registry&#10;# 预期输出: https://registry.npmjs.org/&#10;```&#10;&#10;完成后，重启 PyCharm，插件会重新初始化。&#10;&#10;### 方案 C：指定缓存位置重装（高级）&#10;&#10;如果上述方案仍未生效，在 PyCharm `Help` → `Edit Custom Properties...` 中添加：&#10;&#10;```properties&#10;# 禁用 npmirror 缓存，强制从官方源获取&#10;idea.plugins.npm.mirror=false&#10;```&#10;&#10;然后重启 PyCharm 并重装插件。&#10;&#10;## 恢复淘宝源（可选）&#10;&#10;完成修复后，如需恢复淘宝源提高国内下载速度：&#10;&#10;```powershell&#10;npm config set registry https://registry.npmmirror.com/&#10;```&#10;&#10;## 验证修复&#10;&#10;重启 PyCharm 后，尝试使用 Claude Agent SDK：&#10;- 打开新的 Python 文件&#10;- 检查代码补全、上下文菜单是否正常响应&#10;- 不再出现 EBUSY 或 &quot;Native CLI binary&quot; 错误&#10;&#10;## 如果问题仍然存在&#10;&#10;1. **检查网络连接**&#10;   ```powershell&#10;   npm ping&#10;   # 应显示 Pong&#10;   ```&#10;&#10;2. **查看 PyCharm 日志**&#10;   - `Help` → `Show Log in Explorer`&#10;   - 搜索 &quot;claude&quot; 或 &quot;EBUSY&quot; 字样&#10;&#10;3. **核实 Node.js 版本**&#10;   ```powershell&#10;   node --version&#10;   npm --version&#10;   ```&#10;   确保 Node.js &gt;= 18.0.0，npm &gt;= 9.0.0&#10;&#10;4. **如需联系支持**&#10;   - 提供 PyCharm 版本、Node.js 版本、完整错误日志&#10;&#10;## 当前执行状态&#10;&#10;✅ 已切换官方 npm 源  &#10;✅ 已清除 npm 缓存  &#10;⏳ 等待 PyCharm 插件重装&#10;&#10;**下一步**: 在 PyCharm 中手动触发插件重装或重启编辑器。&#10;" />
+            </PendingDiffInfo>
+          </value>
+        </entry>
+        <entry key="$PROJECT_DIR$/fix_ebusy_error.bat">
+          <value>
+            <PendingDiffInfo>
+              <option name="filePath" value="$PROJECT_DIR$/fix_ebusy_error.bat" />
+              <option name="updatedContent" value="@echo off&#10;REM PyCharm Claude Agent SDK EBUSY 错误快速修复脚本&#10;REM 运行此脚本前确保已关闭 PyCharm&#10;&#10;setlocal enabledelayedexpansion&#10;&#10;echo ===== NPM SDK 修复工具 =====&#10;echo.&#10;echo [1] 检查当前 npm 源...&#10;for /f &quot;tokens=*&quot; %%i in ('npm config get registry') do set CURRENT_REGISTRY=%%i&#10;echo 当前源: %CURRENT_REGISTRY%&#10;echo.&#10;&#10;echo [2] 切换到官方源...&#10;npm config set registry https://registry.npmjs.org/&#10;echo ✓ 已切换到官方源&#10;&#10;echo.&#10;echo [3] 清除 npm 缓存...&#10;npm cache clean --force&#10;echo ✓ 缓存已清除&#10;&#10;echo.&#10;echo [4] 验证连接...&#10;npm ping&#10;if %errorlevel% == 0 (&#10;    echo ✓ 官方源连接正常&#10;) else (&#10;    echo ✗ 连接失败，请检查网络&#10;    pause&#10;    exit /b 1&#10;)&#10;&#10;echo.&#10;echo ===== 修复完成 =====&#10;echo.&#10;echo 下一步操作:&#10;echo 1. 关闭所有 PyCharm 窗口（如已打开）&#10;echo 2. 重新打开 PyCharm&#10;echo 3. File ^&gt; Settings ^&gt; Plugins&#10;echo 4. 找到 &quot;Claude - Agent SDK&quot; 右击选择 &quot;Reinstall&quot;&#10;echo 5. 重启 PyCharm&#10;echo.&#10;pause&#10;" />
+            </PendingDiffInfo>
+          </value>
+        </entry>
+      </map>
+    </option>
+  </component>
+</project>

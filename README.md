@@ -107,7 +107,6 @@ Day 5: send ONNX and calibration data to the VM and call external quant-tool.
 Day 6: build and debug C++ runtime with CMake/GDB.
 Day 7: run the C++ workload under gem5 and analyze CPI/cache misses.
 
-
 ## 中文翻译
 
 # LiteEdgeINT
@@ -218,4 +217,215 @@ python3 gem5_bridge/parse_stats.py --stats results/gem5/stats.txt --output resul
 第 5 天：将 ONNX 和校准数据发送到 VM 并调用外部量化工具。
 第 6 天：使用 CMake/GDB 构建并调试 C++ 运行时。
 第 7 天：在 gem5 下运行 C++ 工作负载并分析 CPI/缓存未命中等指标。
+
+
+##                                                   完整阶段列表
+
+执行任何命令前，先确认运行位置：**主机 Windows/Anaconda** 还是 **Linux 虚拟机**。本项目约定：训练、ONNX 导出、模型压缩和 ONNX Runtime 后端测试在主机执行；quant-tool、C++ Runtime、GDB、gem5 在虚拟机执行。
+
+### 阶段 0：运行位置确认
+
+- 主机标志：PowerShell、Conda 环境 `HSystem`、路径类似 `F:\cangku\LiteEdgeINT`。
+- 虚拟机标志：Linux shell、路径类似 `/home/user/LiteEdgeINT`、可执行 `python3`、`cmake`、`gdb`。
+- 执行规则：以后每次运行命令前，先确认“这一步是在主机还是虚拟机执行”。
+
+### 阶段 1：主机环境确认
+
+运行位置：主机 Windows/Anaconda。
+
+```powershell
+conda activate HSystem
+python --version
+python -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
+python -c "import onnxruntime as ort; print(ort.get_available_providers())"
+```
+
+验收标准：Python、PyTorch、ONNX Runtime 都能导入；如果要测 CUDA 后端，provider 列表里需要出现 `CUDAExecutionProvider`。
+
+### 阶段 2：TinyCNN 基线训练
+
+运行位置：主机 Windows/Anaconda。
+
+```powershell
+python training/train.py --dataset fake --epochs 1 --output-dir results/baseline
+```
+
+输出：`results/baseline/tinycnn.pth`、`results/baseline/train_metrics.json`。
+
+### 阶段 3：ONNX 导出与检查
+
+运行位置：主机 Windows/Anaconda。
+
+```powershell
+python training/export_onnx.py --checkpoint results/baseline/tinycnn.pth --output results/baseline/model_fp32.onnx --report results/baseline/onnx_check_report.md
+```
+
+输出：`results/baseline/model_fp32.onnx`、`results/baseline/onnx_check_report.md`。
+
+### 阶段 4：ONNX Runtime 后端对比
+
+运行位置：主机 Windows/Anaconda。
+
+```powershell
+python benchmark/benchmark_onnxruntime.py --model results/baseline/model_fp32.onnx --output results/onnxruntime/backend_latency.json
+python benchmark/compare_backends.py --input results/onnxruntime/backend_latency.json --output results/onnxruntime/backend_compare_report.md
+```
+
+输出：`results/onnxruntime/backend_latency.json`、`results/onnxruntime/backend_compare_report.md`。CPU 后端应始终可跑；CUDA/OpenVINO 如果不可用，脚本会记录为 unavailable。
+
+### 阶段 5：模型压缩实验
+
+运行位置：主机 Windows/Anaconda。
+
+```powershell
+python compression/ptq.py --model results/baseline/model_fp32.onnx --calibration data/calibration --output-dir results/compressed
+python compression/bn_fusion.py --checkpoint results/baseline/tinycnn.pth --output results/compressed/bn_fusion_report.json
+```
+
+后续再扩展 QAT、剪枝、蒸馏、算子融合和 Layout Transform。
+
+### 阶段 6：准备同步到虚拟机
+
+运行位置：主机 Windows/Anaconda 或 VSCode 文件同步界面。
+
+需要同步到虚拟机的内容：
+
+- `results/baseline/model_fp32.onnx`
+- `data/calibration/`
+- `quant_tool_bridge/`
+- `runtime_cpp/`
+- `gem5_bridge/`
+- `scripts/`
+
+推荐方式：VSCode Remote SSH、`scp`、Git push/pull 或共享文件夹。
+
+### 阶段 7：Remote SSH 连接虚拟机
+
+运行位置：主机 VSCode 发起连接，命令实际在虚拟机终端执行。
+
+1. VSCode 安装 Remote SSH 插件。
+2. 打开命令面板，选择 `Remote-SSH: Connect to Host...`。
+3. 选择你的虚拟机 SSH 配置，例如 `user@vm_ip`。
+4. 连接成功后，在虚拟机窗口打开 LiteEdgeINT 目录。
+5. 打开 VSCode 终端，确认终端路径是 Linux 路径。
+
+虚拟机终端检查：
+
+```bash
+pwd
+python3 --version
+cmake --version
+gdb --version
+```
+
+验收标准：`pwd` 显示虚拟机中的 LiteEdgeINT 路径，且 `cmake`、`gdb` 可用。
+
+### 阶段 8：检查虚拟机已有 quant-tool
+
+运行位置：Linux 虚拟机。
+
+不要把 quant-tool 源码复制进 LiteEdgeINT。quant-tool 是虚拟机中的外部工具，LiteEdgeINT 只通过 `quant_tool_bridge/` 调用它。
+
+```bash
+cd /home/user/tools/quant-tool
+ls
+cmake --version
+```
+
+如果 quant-tool 是 CMake 工程，先在它自己的目录里编译：
+
+```bash
+cd /home/user/tools/quant-tool
+mkdir -p build
+cd build
+cmake ..
+make -j$(nproc)
+```
+
+编译后确认可执行文件位置。常见位置可能是：
+
+- `/home/user/tools/quant-tool/quant-tool`
+- `/home/user/tools/quant-tool/build/quant-tool`
+- `/home/user/tools/quant-tool/build/bin/quant-tool`
+
+### 阶段 9：用 bridge 脚本调用虚拟机 quant-tool
+
+运行位置：Linux 虚拟机。
+
+先做 dry run，只生成命令计划，不真正执行量化：
+
+```bash
+cd /home/user/LiteEdgeINT
+python3 quant_tool_bridge/run_quant_tool.py \
+  --quant-tool /home/user/tools/quant-tool \
+  --model results/baseline/model_fp32.onnx \
+  --calibration data/calibration \
+  --output results/quantized \
+  --dry-run
+```
+
+检查输出：`results/quantized/quant_tool_command.json`。
+
+确认命令计划正确后，去掉 `--dry-run`：
+
+```bash
+python3 quant_tool_bridge/run_quant_tool.py \
+  --quant-tool /home/user/tools/quant-tool \
+  --model results/baseline/model_fp32.onnx \
+  --calibration data/calibration \
+  --output results/quantized
+```
+
+预期输出：`int8_weight.bin`、`quant_params.json`、`quant_report.json`。如果你的 quant-tool 实际命令行参数不同，需要按它的 README 或 `--help` 调整 `quant_tool_bridge/run_quant_tool.py`。
+
+### 阶段 10：C++ Runtime 编译运行
+
+运行位置：Linux 虚拟机。
+
+```bash
+cd /home/user/LiteEdgeINT
+cmake -S runtime_cpp -B runtime_cpp/build
+cmake --build runtime_cpp/build -j
+./runtime_cpp/build/int8_infer
+```
+
+输出：`runtime_benchmark.txt`、`runtime_cpp/build/int8_infer`。
+
+### 阶段 11：GDB 调试
+
+运行位置：Linux 虚拟机。
+
+```bash
+cd /home/user/LiteEdgeINT
+gdb ./runtime_cpp/build/int8_infer
+```
+
+GDB 用于调试 C++ Runtime 或 quant-tool，不用于主机训练流程。
+
+### 阶段 12：gem5 CPU 侧性能分析
+
+运行位置：Linux 虚拟机。
+
+gem5 只负责 CPU/cache/memory/pipeline 分析，不模拟 GPU/NPU。
+
+```bash
+cd /home/user/LiteEdgeINT
+bash gem5_bridge/run_gem5_cpu.sh /path/to/gem5 ./runtime_cpp/build/int8_infer results/gem5
+python3 gem5_bridge/parse_stats.py --stats results/gem5/stats.txt --output results/gem5/summary.json
+```
+
+输出：`results/gem5/stats.txt`、`results/gem5/summary.json`。
+
+### 阶段 13：优化闭环与报告
+
+运行位置：主机和虚拟机都可能参与，执行前必须确认位置。
+
+- 如果 DCache miss 高：优化数据布局、连续访存、blocking/tiling。
+- 如果 ICache miss 高：减少分支、优化热点代码布局、内联关键函数。
+- 如果 CPI 高：检查 load-use 依赖、访存等待和 pipeline stall。
+- 如果 latency 高但 cache miss 不高：检查 INT8 kernel、SIMD、算子融合。
+
+最终报告写入：`docs/final_report.md`。
+
+
 

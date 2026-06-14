@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-gdb ./runtime_cpp/build/int8_infer
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec "${SCRIPT_DIR}/run_stage11_gdb_on_vm.sh" "$@"

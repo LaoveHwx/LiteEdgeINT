@@ -1,0 +1,210 @@
+# EdgeAIquant_toolkit M3 最小改造计划
+
+本文档用于复制到外部 quant-tool 仓库 `/home/lar/workspace/EdgeAIquant_toolkit`，指导后续 Codex 在该仓库内实施 M3 最小改造。
+
+## 1. M3 目标
+
+M3 的目标不是一次完成最终量化工具，而是在 M2-A 的基础上补齐真实 INT8 推理所需的最小 artifact 契约。
+
+M2-A 已完成：
+
+```text
+ONNX initializer float32 weight
+-> per-tensor symmetric int8
+-> int8_weight.bin + quant_params.json + quant_report.json
+```
+
+M3 最小目标：
+
+```text
+在保持 M2-A 产物兼容的前提下，新增 v2 契约字段：
+graph 映射 + bias 信息 + activation calibration 信息 + requant 信息
+```
+
+## 2. M3 分步
+
+### M3-1：源码定位和基线保护
+
+先查看：
+
+```bash
+cd /home/lar/workspace/EdgeAIquant_toolkit
+
+grep -R "export_onnx_weights_to_m2_artifacts" -n include src
+grep -R "quant_params" -n src include scripts tests
+grep -R "int8_weight" -n src include scripts tests
+grep -R "initializer" -n src include scripts tests
+grep -R "scale" -n src include scripts tests
+grep -R "bias" -n src include scripts tests
+```
+
+要求：
+
+- 不破坏 `v0.2.0-m2a` 的 M2-A 验收。
+- 保留旧 `quant_params.json` 中的 `tensors` 权重列表。
+- 新字段以兼容方式追加，不删除已有字段。
+
+### M3-2：graph/layer 映射
+
+新增 `graph` 数组，最小覆盖 TinyCNN：
+
+```json
+{
+  "graph": [
+    {
+      "name": "conv1",
+      "op_type": "Conv",
+      "input": "input_i8",
+      "weight": "onnx::Conv_30",
+      "bias": null,
+      "output": "conv1_acc_i32",
+      "requant": "conv1_acc_to_conv1_i8"
+    }
+  ]
+}
+```
+
+要求：
+
+- 从 ONNX node input 尽量自动映射 weight/bias。
+- 如果暂时无法泛化，可以先对 TinyCNN 结构输出明确、可验证的 graph。
+- `quant_report.json` 中记录 `graph_supported=true`。
+- 推荐实现入口：在 `src/main/onnx_weight_exporter.cpp` 中新增 `ExportGraphStep` 结构，并在遍历 `nodes` 时与 `ExportTensor` 同步生成。
+- 当前 M2-A 已确认使用 `node.inputs[1]` 导出 weight；M3 可使用 `node.inputs[2]` 识别 bias。
+
+### M3-3：bias 识别和导出
+
+目标：
+
+- 识别 Conv/Gemm/Linear 节点的 bias input。
+- 对 float32 bias 做 int32 量化。
+- 新增 `int32_bias.bin` 或在独立字段中记录 bias。
+
+建议 v2 字段：
+
+```json
+{
+  "bias_file": "int32_bias.bin",
+  "biases": [
+    {
+      "name": "classifier.1.bias",
+      "source_node": "/classifier/classifier.1/Gemm",
+      "role": "bias",
+      "data_type": "int32",
+      "shape": [64],
+      "input_scale": 0.03125,
+      "weight_scale": 0.000217883,
+      "scale": 0.00000680884,
+      "zero_point": 0,
+      "offset_bytes": 0,
+      "size_bytes": 256
+    }
+  ]
+}
+```
+
+注意：
+
+- bias scale 通常为 `input_activation_scale * weight_scale`。
+- 如果 activation scale 尚未真实生成，M3-3 可以先输出 `status="pending_activation_scale"`，但不能伪装为最终真实 bias。
+- 当前 TinyCNN 的 Conv 层 `bias=false`，但 Linear/Gemm 层默认有 bias，因此至少应尝试识别并导出 Gemm bias。
+- 建议将 bias 放入独立 `biases` 数组，而不是塞进旧 `tensors` 权重列表，以保持 M2-A validator 兼容。
+
+### M3-4：activation calibration 最小实现
+
+目标：
+
+- 读取 `calibration/samples_npy/*.npy`。
+- 对关键 activation buffer 统计 min/max。
+- 输出 `activations` 数组。
+
+最小字段：
+
+```json
+{
+  "activations": [
+    {
+      "name": "input_i8",
+      "producer": "model_input",
+      "consumer": "conv1",
+      "data_type": "int8",
+      "shape": [1, 3, 32, 32],
+      "scale": 0.0078125,
+      "zero_point": 0,
+      "calibration": {
+        "method": "minmax",
+        "sample_count": 32,
+        "min": -1.0,
+        "max": 1.0
+      }
+    }
+  ]
+}
+```
+
+限制：
+
+- 如果当前 C++ 不方便执行完整 ONNX forward，可以先只统计输入 activation。
+- 后续再扩展到每层 activation。
+
+### M3-5：requant 参数
+
+目标：
+
+- 生成 accumulator 到 int8 activation/logits 的转换参数。
+
+最小字段：
+
+```json
+{
+  "requantization": [
+    {
+      "name": "fc1_acc_to_fc1_i8",
+      "source": "fc1_acc_i32",
+      "target": "fc1_i8",
+      "input_scale": 0.03125,
+      "weight_scale": 0.000217883,
+      "output_scale": 0.03125,
+      "zero_point": 0,
+      "rounding": "nearest_even",
+      "saturate": "int8"
+    }
+  ]
+}
+```
+
+要求：
+
+- 不再让 Runtime 使用未记录的临时 requant 规则。
+- 即使先使用 conservative output scale，也必须写进 `quant_params.json`。
+
+## 3. M3 验收
+
+在 LiteEdgeINT 仓库中运行：
+
+```bash
+python3 quant_tool_bridge/validate_int8_contract_v2.py \
+  --params /home/lar/workspace/zorp/quantized_m3/quant_params.json \
+  --output /home/lar/workspace/zorp/quantized_m3/int8_contract_v2_check.json
+```
+
+验收标准：
+
+- `status == "success"`。
+- `activation_count > 0`。
+- `requantization_count > 0`。
+- `graph_step_count > 0`。
+- bias 信息不再缺失；如果暂时 pending，必须在报告中明确 pending 原因。
+
+## 4. 不做的事
+
+M3 暂不要求：
+
+- 完整模型精度达标。
+- per-channel 量化。
+- QAT。
+- 剪枝。
+- 蒸馏。
+- gem5 最终性能结论。
+
+这些放到 M3 后续或 LiteEdgeINT 阶段 13-B/13-C 继续推进。

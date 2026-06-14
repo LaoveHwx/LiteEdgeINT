@@ -110,7 +110,16 @@ def main() -> None:
         },
         checkpoint,
     )
-    (output_dir / "train_metrics.json").write_text(json.dumps(history, indent=2), encoding="utf-8")
+    metrics_report = {
+        "report_language": "zh-CN",
+        "report_name": "TinyCNN 基线训练指标",
+        "summary": "TinyCNN 已完成最小训练，用于跑通后续 ONNX 导出、压缩和 benchmark 流程。",
+        "metrics": history,
+    }
+    (output_dir / "train_metrics.json").write_text(
+        json.dumps(metrics_report, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
     print(f"Saved checkpoint to {checkpoint}")
 
 

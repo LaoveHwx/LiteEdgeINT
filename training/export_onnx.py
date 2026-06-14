@@ -55,7 +55,13 @@ def main() -> None:
         status["error"] = str(exc)
 
     report.write_text(
-        "# ONNX Export Report\n\n```json\n" + json.dumps(status, indent=2) + "\n```\n",
+        "# ONNX 导出报告\n\n"
+        f"- ONNX 模型路径：`{status['onnx_path']}`\n"
+        f"- Opset 版本：`{status['opset']}`\n"
+        f"- ONNX checker：`{status['checker']}`\n\n"
+        "## 原始记录\n\n```json\n"
+        + json.dumps(status, indent=2, ensure_ascii=False)
+        + "\n```\n",
         encoding="utf-8",
     )
     print(f"Exported ONNX to {output}")
